@@ -1,0 +1,5 @@
+{
+  "name": "Smart Thermostat Radiant (PID)",
+  "render_readme": true,
+  "homeassistant": "2024.2.0"
+}
