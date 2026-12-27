@@ -13,7 +13,7 @@ class PID:
 
     def __init__(self, kp, ki, kd, ke=0, out_min=float('-inf'), out_max=float('+inf'),
                  sampling_period=0, cold_tolerance=0.3, hot_tolerance=0.3, derivative_window=0,
-                 integral_max_clamp=40.0):
+                 integral_max_clamp=40.0, integral_decay_rate=0.0):
         """A proportional-integral-derivative controller.
             :param kp: Proportional coefficient.
             :type kp: float
@@ -37,6 +37,9 @@ class PID:
             :type derivative_window: float
             :param integral_max_clamp: maximum percentage that integral term can contribute to output
             :type integral_max_clamp: float
+            :param integral_decay_rate: when temperature is rising toward setpoint, decay the integral
+                by this many output-percent per degree of temperature rise. 0 = disabled (default).
+            :type integral_decay_rate: float
         """
         if kp is None:
             raise ValueError('kp must be specified')
@@ -56,8 +59,8 @@ class PID:
         self._proportional = 0.0
         self._integral = 0.0
         self._derivative = 0.0
-        self._last_set_point = 0
-        self._set_point = 0
+        self._last_set_point = None
+        self._set_point = None
         self._input = None
         self._input_time = None
         self._last_input = None
@@ -77,6 +80,7 @@ class PID:
         self._hot_tolerance = hot_tolerance
         self._derivative_window = derivative_window
         self._integral_max_clamp = integral_max_clamp
+        self._integral_decay_rate = integral_decay_rate
         # Store temperature samples for derivative calculation over longer window
         self._temp_samples = deque(maxlen=100)  # Store up to 100 samples
         self._temp_sample_times = deque(maxlen=100)
@@ -228,18 +232,29 @@ class PID:
         # Compensate losses due to external temperature
         self._external = self._Ke * self._dext
 
-        # In order to prevent windup, only integrate if the process is not saturated and set point
-        # is stable
-        if self._out_min < self._last_output < self._out_max and \
-                self._last_set_point == self._set_point:
+        integral_max_limit = self._integral_max_clamp
+        integral_min_limit = -self._integral_max_clamp if self._out_min < 0 else 0
+
+        # Conditional anti-windup: only block integration when it would push the integral
+        # further in the direction the output is already saturated. Negative error can lower
+        # the integral while output is at maximum, and positive error can raise it while output
+        # is at minimum. At minimum output with negative error, only the decay below lowers it.
+        at_max = self._last_output >= self._out_max
+        at_min = self._last_output <= self._out_min
+        if self._last_set_point == self._set_point and \
+                not (at_max and self._error > 0) and \
+                not (at_min and self._error < 0):
             self._integral += self._Ki * self._error * self._dt
             # Take external temperature compensation into account for integral clamping
             self._integral = max(min(self._integral, self._out_max - self._external), self._out_min - self._external)
-            # Clamp integral to maximum percentage of output range
-            integral_max_limit = self._integral_max_clamp
-            integral_min_limit = -self._integral_max_clamp if self._out_min < 0 else 0
             self._integral = max(min(self._integral, integral_max_limit), integral_min_limit)
-        if ext_temp is not None and self._last_set_point != self._set_point:
+
+        # Decay runs outside the anti-windup block so it continues even when output is saturated
+        # at 0% — prevents integral from freezing above setpoint during solar gain events.
+        if self._integral_decay_rate > 0 and self._input_diff > 0:
+            self._integral = max(integral_min_limit,
+                                 self._integral - self._integral_decay_rate * self._input_diff)
+        if ext_temp is not None and self._last_set_point is not None and self._last_set_point != self._set_point:
             self._integral = 0  # Reset integral if set point has changed as system will need to converge to a new value
 
         self._proportional = self._Kp * self._error

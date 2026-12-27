@@ -5,6 +5,26 @@ clear_integral:
     entity:
       integration: smart_thermostat_radiant
       domain: climate
+set_integral:
+  name: Set Integral
+  description: Sets the integrating part of the PID to a specific value.
+  target:
+    entity:
+      integration: smart_thermostat_radiant
+      domain: climate
+  fields:
+    value:
+      name: Value
+      description: The integral value to set.
+      required: true
+      advanced: false
+      example: 15.0
+      selector:
+        number:
+          min: -100
+          max: 100
+          step: 0.1
+          mode: box
 set_pid_mode:
   name: Set PID mode
   description: Selects the PID regulation auto or off.

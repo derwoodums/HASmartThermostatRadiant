@@ -131,6 +131,7 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(const.CONF_KD, default=const.DEFAULT_KD): vol.Coerce(float),
         vol.Optional(const.CONF_KE, default=const.DEFAULT_KE): vol.Coerce(float),
         vol.Optional(const.CONF_INTEGRAL_MAX_CLAMP, default=const.DEFAULT_INTEGRAL_MAX_CLAMP): vol.Coerce(float),
+        vol.Optional(const.CONF_INTEGRAL_DECAY_RATE, default=const.DEFAULT_INTEGRAL_DECAY_RATE): vol.Coerce(float),
         vol.Optional(const.CONF_PWM, default=const.DEFAULT_PWM): vol.All(
             cv.time_period, cv.positive_timedelta
         ),
@@ -197,6 +198,7 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
         'kd': config.get(const.CONF_KD),
         'ke': config.get(const.CONF_KE),
         'integral_max_clamp': config.get(const.CONF_INTEGRAL_MAX_CLAMP),
+        'integral_decay_rate': config.get(const.CONF_INTEGRAL_DECAY_RATE),
         'pwm': config.get(const.CONF_PWM),
         'boost_pid_off': config.get(const.CONF_BOOST_PID_OFF),
         'autotune': config.get(const.CONF_AUTOTUNE),
@@ -249,6 +251,11 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
         "clear_integral",
         {},
         "clear_integral",
+    )
+    platform.async_register_entity_service(  # type: ignore
+        "set_integral",
+        {vol.Required("value"): vol.Coerce(float)},
+        "set_integral",
     )
 
 
@@ -342,6 +349,7 @@ class SmartThermostat(ClimateEntity, RestoreEntity, ABC):
         self._kd = kwargs.get('kd')
         self._ke = kwargs.get('ke')
         self._integral_max_clamp = kwargs.get('integral_max_clamp')
+        self._integral_decay_rate = kwargs.get('integral_decay_rate', 0.0)
         self._pwm = kwargs.get('pwm').seconds
         self._p = self._i = self._d = self._e = self._dt = 0
         self._control_output = self._output_min
@@ -382,7 +390,8 @@ class SmartThermostat(ClimateEntity, RestoreEntity, ABC):
                                                       self._min_out, self._max_out,
                                                       self._sampling_period, self._cold_tolerance,
                                                       self._hot_tolerance, self._derivative_window,
-                                                      self._integral_max_clamp)
+                                                      self._integral_max_clamp,
+                                                      self._integral_decay_rate)
             self._pid_controller.mode = "AUTO"
 
     async def async_added_to_hass(self):
@@ -831,6 +840,12 @@ class SmartThermostat(ClimateEntity, RestoreEntity, ABC):
         self._i = self._pid_controller.integral
         self.async_write_ha_state()
 
+    async def set_integral(self, value, **kwargs):
+        """Set the integral value to a specific value."""
+        self._pid_controller.integral = float(value)
+        self._i = self._pid_controller.integral
+        self.async_write_ha_state()
+
     @property
     def min_temp(self):
         """Return the minimum temperature."""
@@ -891,34 +906,9 @@ class SmartThermostat(ClimateEntity, RestoreEntity, ABC):
             self._previous_temp = self._current_temp
             self._current_temp = float(state.state)
 
-            # Check if temperature crossed the setpoint and clear integral if so
-            if (self._previous_temp is not None and
-                self._target_temp is not None and
-                self._pid_controller is not None):
-                # Detect if we crossed the setpoint (including when one temp equals setpoint)
-                # Cases to detect:
-                # - Previous > setpoint, Current < setpoint (crossed going down)
-                # - Previous < setpoint, Current > setpoint (crossed going up)
-                # - Previous > setpoint, Current == setpoint (reached from above)
-                # - Previous < setpoint, Current == setpoint (reached from below)
-                # - Previous == setpoint, Current != setpoint (leaving setpoint)
-
-                crossed = False
-                if self._previous_temp > self._target_temp and self._current_temp <= self._target_temp:
-                    # Was above, now at or below setpoint
-                    crossed = True
-                elif self._previous_temp < self._target_temp and self._current_temp >= self._target_temp:
-                    # Was below, now at or above setpoint
-                    crossed = True
-                elif self._previous_temp == self._target_temp and self._current_temp != self._target_temp:
-                    # Was exactly at setpoint, now moved away
-                    crossed = True
-
-                if crossed:
-                    _LOGGER.info("%s: Temperature crossed setpoint (%.2f -> %.2f, setpoint: %.2f). Clearing integral.",
-                                self.entity_id, self._previous_temp, self._current_temp, self._target_temp)
-                    self._pid_controller.integral = 0.0
-                    self._i = 0.0
+            # Integral is managed by integral_decay_rate in the PID controller.
+            # No hard reset at setpoint crossing — decay applies whenever temperature
+            # is rising, allowing the integral to wind down naturally above the setpoint.
 
             self._last_sensor_update = time.time()
         except ValueError as ex:
@@ -1132,7 +1122,8 @@ class SmartThermostat(ClimateEntity, RestoreEntity, ABC):
                                                               self._max_out, self._sampling_period,
                                                               self._cold_tolerance,
                                                               self._hot_tolerance, self._derivative_window,
-                                                              self._integral_max_clamp)
+                                                              self._integral_max_clamp,
+                                                              self._integral_decay_rate)
                     self._autotune = "none"
             self._control_output = self._pid_autotune.output
             self._p = self._i = self._d = error = self._dt = 0

@@ -29,11 +29,17 @@ The `integral_max_clamp` parameter (default: 40.0) caps the integral term's cont
 percentage of the output range. This prevents integral windup while still allowing the integral to
 do its job of eliminating steady-state error.
 
-### Automatic Integral Clear on Setpoint Crossing
-When the current temperature crosses the target setpoint (in either direction), the integral term
-is automatically reset to zero. This prevents the accumulated integral from pushing the system past
-the setpoint after it has already been reached — a common problem with slow radiant systems where
-the heating energy already in the slab continues to radiate after the PID reduces output.
+### Integral Decay on Rising Temperature
+Energy already stored in the slab keeps radiating after the PID reduces its output, so an integral
+that built up during warm-up can push the room past the setpoint. The `integral_decay_rate`
+parameter winds the integral down gradually as the measured temperature rises. Decay keeps working
+while the output is at its minimum, for example when solar gain warms the room above the setpoint.
+
+Decay is **disabled by default** (`integral_decay_rate: 0`).
+
+> **Upgrading from 2024.12.0-radiant:** the integral is no longer reset to zero when the temperature
+> crosses the setpoint. Unless you set `integral_decay_rate`, nothing replaces that reset, and you
+> may see more overshoot than before.
 
 ### Derivative Window with Smoothing
 The standard PID derivative calculation uses only the two most recent temperature samples, which
@@ -253,6 +259,18 @@ target:
 Use this service to reset the integral part of the PID controller to 0. Useful when tuning the PID
 gains to quickly test the behavior without waiting the integral to stabilize by itself.
 
+**Set the integral part:** `smart_thermostat_radiant.set_integral`\
+Use this service to set the integral part of the PID controller to a specific value, for example to
+start from a known good value instead of waiting for the integral to build up.
+Example:
+```yaml
+service: smart_thermostat_radiant.set_integral
+data:
+  value: 15.0
+target:
+  entity_id: climate.living_room_radiant_floor
+```
+
 
 ## Parameters:
 * **name** (Optional): Name of the thermostat.
@@ -311,6 +329,10 @@ seconds or time hh:mm:ss (default 5 minutes).
 PID output. Prevents integral windup in slow radiant systems where the integral accumulates
 excessively while waiting for temperature to rise. Set to a value between 0 and 100 (float,
 default 40.0).
+* **integral_decay_rate** (Optional): amount subtracted from the integral term, in output percent,
+for each degree the measured temperature rises. For example, with a value of 10, a rise of 0.1
+degree lowers the integral by 1. Applies whether the temperature is below or above the setpoint, and
+is intended for heating. Set to 0 to disable (float, default 0).
 * **target_temp_step** (Optional): the adjustment step of target temperature (valid are 0.1, 0.5
 and 1.0, default 0.5 for Celsius and 1.0 for Fahrenheit). If not set, falls back to the precision
 value.
